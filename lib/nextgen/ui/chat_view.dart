@@ -545,6 +545,7 @@ class _NgChatViewState extends State<NgChatView>
   final _transcriptViewport = GlobalKey();
   final _transcriptRows = <String, GlobalKey>{};
   bool _followReply = true;
+  bool _historyPinPending = false;
   bool _transcriptFramePending = false;
   bool _preservingTranscript = false;
   int _transcriptNavigation = 0;
@@ -639,6 +640,17 @@ class _NgChatViewState extends State<NgChatView>
       if (!_scroll.hasClients || chat.transcriptItems.isEmpty) return;
       if (_followReply) {
         if (chat.viewingHistoryWindow) return;
+        if (_historyPinPending) {
+          // History-window return: land on the true last row, not the last
+          // prompt anchor. Do not re-align to reply start or stall at the old
+          // reading position.
+          _historyPinPending = false;
+          if (_scroll.hasClients) {
+            _scroll.jumpTo(_scroll.position.minScrollExtent);
+          }
+          WidgetsBinding.instance.scheduleFrame();
+          return;
+        }
         if (_transcriptRows[chat.transcriptItems.last.key]?.currentContext !=
             null) {
           _alignReplyStart();
@@ -4531,7 +4543,7 @@ class _NgChatViewState extends State<NgChatView>
         _pauseReplyFollowing();
         _followReply = true;
         if (chat.viewingHistoryWindow) {
-          unawaited(chat.returnToLatest());
+          unawaited(_returnToLatestAndPin());
         } else if (_scroll.hasClients) {
           _scroll.jumpTo(_scroll.position.minScrollExtent);
         }
@@ -4587,7 +4599,7 @@ class _NgChatViewState extends State<NgChatView>
           if (chat.viewingHistoryWindow)
             NgHistoryWindowBanner(
               loading: chat.loadingHistory,
-              onJumpToLatest: () => unawaited(chat.returnToLatest()),
+              onJumpToLatest: () => unawaited(_returnToLatestAndPin()),
             ),
           Expanded(
             child: NgStickyPromptOverlay(
@@ -4668,6 +4680,21 @@ class _NgChatViewState extends State<NgChatView>
         ],
       ),
     );
+  }
+
+  /// Reloads the live tail and pins the viewport to the true last row.
+  /// The tail page is anchored on the last prompt, so post-prompt bubbles
+  /// can sit below the fold; the jump must happen after metrics settle.
+  Future<void> _returnToLatestAndPin() async {
+    _historyPinPending = true;
+    await chat.returnToLatest();
+    if (!mounted) return;
+    if (_scroll.hasClients) {
+      final position = _scroll.position;
+      if (position.hasContentDimensions) {
+        _scroll.jumpTo(position.minScrollExtent);
+      }
+    }
   }
 
   Future<void> _jumpToTimelinePrompt(NgTimelinePrompt entry) async {
