@@ -102,7 +102,11 @@ import '../../core/services/gpt_live_conversation.dart';
 import '../../core/services/image_picker_recovery_guard.dart';
 import '../../core/services/verbose_mode_preference.dart';
 import '../../core/services/voice_live_engine.dart';
+import '../../core/services/hermes_call_config.dart';
+import '../../core/services/hermes_call_engine.dart';
+import '../../core/services/hermes_call_transport.dart';
 import '../../core/services/voice_live_mode.dart';
+import '../../core/widgets/hermes_call_screen.dart';
 import '../../core/services/wake_voice_request.dart';
 import '../../core/utils/voice_stop_word.dart';
 import '../../core/widgets/barge_in_indicator.dart';
@@ -650,6 +654,7 @@ class _NgChatViewState extends State<NgChatView>
   bool get _listening => _voiceComposerBound && _voiceComposer.listening;
 
   VoiceLiveEngine? _liveEngine;
+  HermesCallEngine? _hermesCall;
   VoiceLiveModeController? _boundVoiceMode;
   Timer? _liveReplyTimer;
   String? _liveDelegationId;
@@ -713,7 +718,9 @@ class _NgChatViewState extends State<NgChatView>
               (_voiceComposer.starting || _voiceComposer.releasing)) ||
           _readAloud.readingKey != null ||
           (_liveEngine?.active ?? false) ||
-          (_liveEngine?.holdsMicrophone ?? false),
+          (_liveEngine?.holdsMicrophone ?? false) ||
+          (_hermesCall?.engaged ?? false) ||
+          (_hermesCall?.holdsMicrophone ?? false),
     );
   }
 
@@ -1360,6 +1367,74 @@ class _NgChatViewState extends State<NgChatView>
     setState(() {});
   }
 
+  void _onHermesCallChanged() {
+    if (!mounted) return;
+    _syncWakeVoicePause();
+    setState(() {});
+  }
+
+  void _disposeHermesCall() {
+    final engine = _hermesCall;
+    _hermesCall = null;
+    if (engine == null) return;
+    engine.removeListener(_onHermesCallChanged);
+    engine.dispose();
+  }
+
+  Future<void> _startHermesCall() async {
+    if (isParkedAutomotive || _hermesCall != null) return;
+    _cancelDictation();
+    if ((_liveEngine?.active ?? false) ||
+        (_liveEngine?.holdsMicrophone ?? false)) {
+      await _stopLiveVoice();
+    }
+    await _readAloud.stop();
+    if (!mounted) return;
+    final config = await const HermesCallConfigStore().load();
+    if (!mounted) return;
+    if (!config.usable || config.baseUrl.trim().isEmpty) {
+      ngToast(
+        context,
+        'Configure the Hermes Voice bridge in Settings → Voice first.',
+      );
+      return;
+    }
+    await _wake.pauseForVoice();
+    if (!mounted) return;
+    final engine = HermesCallEngine(
+      transport: HermesCallTransport(config),
+      connectionId: chat.gateway.connection.id,
+    );
+    engine.onError = (message) {
+      if (mounted) ngToast(context, message);
+    };
+    engine.onClosed = (reason) {
+      if (!mounted) return;
+      _syncWakeVoicePause();
+      if (reason != 'stopped' && reason != 'disposed') {
+        ngToast(context, 'Voice call ended: $reason');
+      }
+    };
+    _hermesCall = engine;
+    engine.addListener(_onHermesCallChanged);
+    unawaited(engine.start());
+    _syncWakeVoicePause();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HermesCallScreen(engine: engine, autoStart: false),
+      ),
+    );
+    if (!mounted) return;
+    if (identical(_hermesCall, engine)) {
+      _hermesCall = null;
+      engine.removeListener(_onHermesCallChanged);
+      await engine.stop();
+      engine.dispose();
+    }
+    _syncWakeVoicePause();
+    setState(() {});
+  }
+
   void _toggleLiveMute() {
     final engine = _liveEngine;
     if (engine == null || !engine.active) return;
@@ -1906,6 +1981,7 @@ class _NgChatViewState extends State<NgChatView>
     _focus.dispose();
     _scroll.dispose();
     _follow.dispose();
+    _disposeHermesCall();
     _disposeLiveEngine();
     // Unsent picks only live in the app cache.
     if (_drafts.isNotEmpty) {
@@ -1949,6 +2025,7 @@ class _NgChatViewState extends State<NgChatView>
       // one: the OS microphone prompt on first use puts the app there while
       // the session it is granting is still starting.
       _teardownLiveVoice('background');
+      if (_hermesCall != null) unawaited(_hermesCall!.stop());
       _cancelDictation();
       unawaited(_readAloud.stop());
       if (chat.running) _companionLeftDuringTurn = true;
@@ -5370,6 +5447,22 @@ class _NgChatViewState extends State<NgChatView>
                                     onPressed: () =>
                                         unawaited(_startVoiceConversation()),
                                   ),
+                                ),
+                              if (!isParkedAutomotive &&
+                                  _hermesCall == null &&
+                                  !chat.running &&
+                                  !_listening &&
+                                  !_voiceComposer.starting &&
+                                  !_voiceComposer.releasing)
+                                IconButton(
+                                  key: const ValueKey('hermes-call-start'),
+                                  tooltip: 'Hermes voice call',
+                                  icon: Icon(
+                                    Icons.call_outlined,
+                                    color: c.text2,
+                                  ),
+                                  onPressed: () =>
+                                      unawaited(_startHermesCall()),
                                 ),
                               if (chat.running && !hasText)
                                 IconButton.filled(

@@ -32,6 +32,7 @@ import '../../core/widgets/gateway_wake_controls.dart';
 import '../../core/services/tailnet_runtime.dart';
 import '../../core/widgets/tailnet_connection_card.dart';
 import '../../core/widgets/voice_live_controls.dart';
+import '../../core/widgets/hermes_call_settings.dart';
 import '../nextgen_preferences.dart';
 import '../theme/nextgen_theme.dart';
 import '../../core/services/local_runtime_platform.dart';
@@ -655,6 +656,15 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                     ],
                   ),
                 ),
+              ),
+            if (!isParkedAutomotive)
+              SettingsItem(
+                id: 'voice.call',
+                category: SettingsCategory.voice,
+                title: (l) => 'Hermes voice call',
+                summary: (l) => 'Realtime call bridge endpoint',
+                terms: (l) => 'voice call bridge endpoint realtime hermes',
+                builder: (_) => const HermesCallSettingsPanel(),
               ),
             if (!isParkedAutomotive)
               SettingsItem(
