@@ -101,7 +101,12 @@ class FakeLivePeer implements RTCPeerConnection {
   @override
   Function(RTCIceGatheringState state)? onIceGatheringState;
   @override
+  Function(RTCIceCandidate candidate)? onIceCandidate;
+  @override
   Function(RTCTrackEvent event)? onTrack;
+
+  /// Emits one locally gathered candidate to the callback the session wired.
+  void emitIce(RTCIceCandidate candidate) => onIceCandidate?.call(candidate);
 
   @override
   RTCIceGatheringState? get iceGatheringState =>
