@@ -359,6 +359,7 @@ dependencies {
        // contains the same classes and cannot coexist in an APK.
        exclude(group = "com.google.crypto.tink", module = "tink")
    }
+   implementation("com.squareup.okhttp3:okhttp:4.12.0")
    implementation("com.google.crypto.tink:tink-android:1.24.0")
    testImplementation("junit:junit:4.13.2")
    testImplementation("org.robolectric:robolectric:$robolectricVersion")

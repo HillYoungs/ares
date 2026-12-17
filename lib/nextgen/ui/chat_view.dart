@@ -655,6 +655,9 @@ class _NgChatViewState extends State<NgChatView>
 
   VoiceLiveEngine? _liveEngine;
   HermesCallEngine? _hermesCall;
+  NgAssistantItem? _voiceCallAssistant;
+  final Map<String, NgTool> _voiceCallTools = {};
+  int _voiceCallToolSeq = 0;
   VoiceLiveModeController? _boundVoiceMode;
   Timer? _liveReplyTimer;
   String? _liveDelegationId;
@@ -1376,9 +1379,168 @@ class _NgChatViewState extends State<NgChatView>
   void _disposeHermesCall() {
     final engine = _hermesCall;
     _hermesCall = null;
+    _voiceCallAssistant = null;
+    _voiceCallTools.clear();
     if (engine == null) return;
+    engine.onFrame = null;
     engine.removeListener(_onHermesCallChanged);
     engine.dispose();
+  }
+
+  /// Closes the live assistant row that voice-call frames were streaming into.
+  void _finishVoiceCallAssistant() {
+    final item = _voiceCallAssistant;
+    _voiceCallAssistant = null;
+    _voiceCallTools.clear();
+    if (item == null) return;
+    item.open = false;
+    if (mounted) chat.notifyVoiceCallItemsChanged();
+  }
+
+  NgAssistantItem _ensureVoiceCallAssistant() {
+    final current = _voiceCallAssistant;
+    if (current != null) return current;
+    final item = chat.addVoiceCallAssistantItem();
+    _voiceCallAssistant = item;
+    _autoReadServed.add(item.key);
+    return item;
+  }
+
+  /// Mirrors a running Hermes call into the open chat transcript, so the
+  /// answer the phone speaks also shows on screen next to its reasoning and
+  /// tool calls. The full-screen call page can be minimized without losing
+  /// this stream.
+  void _onHermesCallFrame(Map<String, dynamic> frame) {
+    if (!mounted) return;
+    final type = frame['type']?.toString() ?? '';
+    switch (type) {
+      case 'user':
+        final text = (frame['text']?.toString() ?? '').trim();
+        if (text.isEmpty) return;
+        _finishVoiceCallAssistant();
+        _autoReadServed.add(chat.addVoiceCallUserItem(text).key);
+      case 'assistant_start':
+        _finishVoiceCallAssistant();
+        _ensureVoiceCallAssistant();
+      case 'assistant_delta':
+        final delta =
+            frame['text']?.toString() ?? frame['delta']?.toString() ?? '';
+        if (delta.isEmpty) return;
+        final item = _ensureVoiceCallAssistant();
+        item.text += delta;
+        _autoReadServed.add(item.key);
+        chat.notifyVoiceCallItemsChanged();
+      case 'assistant_end':
+        _finishVoiceCallAssistant();
+      case 'reasoning_delta':
+      case 'tool_thought':
+      case 'thinking':
+      case 'status':
+        final delta =
+            frame['text']?.toString() ??
+            frame['delta']?.toString() ??
+            frame['message']?.toString() ??
+            '';
+        if (delta.trim().isEmpty) return;
+        final item = _ensureVoiceCallAssistant();
+        if (item.reasoning.isNotEmpty && !item.reasoning.endsWith('\n')) {
+          item.reasoning += '\n';
+        }
+        item.reasoning += delta;
+        _autoReadServed.add(item.key);
+        chat.notifyVoiceCallItemsChanged();
+      case 'tool_start':
+      case 'tool_progress':
+      case 'tool_end':
+        _applyVoiceCallToolFrame(frame, type);
+    }
+  }
+
+  void _applyVoiceCallToolFrame(Map<String, dynamic> frame, String type) {
+    final idSource =
+        frame['tool_call_id'] ??
+        frame['toolCallId'] ??
+        frame['call_id'] ??
+        frame['id'];
+    final id = (idSource?.toString().trim().isNotEmpty ?? false)
+        ? idSource.toString()
+        : 'voice-tool-${_voiceCallToolSeq++}';
+    final name =
+        frame['tool']?.toString() ?? frame['name']?.toString() ?? 'Hermes tool';
+    final label =
+        frame['label']?.toString() ??
+        frame['detail']?.toString() ??
+        frame['summary']?.toString() ??
+        '';
+    final item = _ensureVoiceCallAssistant();
+    var tool = _voiceCallTools[id];
+    if (tool == null) {
+      tool = NgTool(
+        id: id,
+        name: name,
+        detail: label.isEmpty ? null : label,
+        running: type != 'tool_end',
+        startedAt: DateTime.now(),
+        input: frame['arguments']?.toString() ?? frame['input']?.toString(),
+      );
+      item.addTool(tool);
+      _voiceCallTools[id] = tool;
+    } else {
+      if (name.isNotEmpty) tool.name = name;
+      if (label.isNotEmpty) tool.detail = label;
+    }
+    switch (type) {
+      case 'tool_start':
+        tool.running = true;
+        tool.finishedAt = null;
+      case 'tool_progress':
+        tool.running = true;
+        final output = frame['output'] ?? frame['result'];
+        if (output != null) tool.output = output.toString();
+        if (label.isNotEmpty) tool.summary = label;
+      case 'tool_end':
+        tool.running = false;
+        tool.finishedAt = DateTime.now();
+        final status = frame['status']?.toString() ?? '';
+        tool.failed =
+            status == 'failed' || status == 'error' || frame['error'] == true;
+        final output = frame['output'] ?? frame['result'] ?? frame['summary'];
+        if (output != null) tool.output = output.toString();
+        if (label.isNotEmpty) tool.summary = label;
+    }
+    _autoReadServed.add(item.key);
+    chat.notifyVoiceCallItemsChanged();
+  }
+
+  Future<void> _openHermesCallScreen(HermesCallEngine engine) async {
+    if (!mounted) return;
+    final result = await Navigator.of(context).push<HermesCallScreenResult>(
+      MaterialPageRoute<HermesCallScreenResult>(
+        builder: (_) => HermesCallScreen(engine: engine, autoStart: false),
+      ),
+    );
+    if (!mounted) return;
+    // Closing the page, or the call dying while it was open, tears the caller
+    // down. A back gesture / minimize keeps the peer alive in the composer.
+    if (result == HermesCallScreenResult.ended || !engine.engaged) {
+      await _finishHermesCall(engine);
+      return;
+    }
+    _syncWakeVoicePause();
+    setState(() {});
+  }
+
+  Future<void> _finishHermesCall(HermesCallEngine engine) async {
+    if (!identical(_hermesCall, engine)) return;
+    _finishVoiceCallAssistant();
+    _hermesCall = null;
+    engine.onFrame = null;
+    engine.removeListener(_onHermesCallChanged);
+    await engine.stop();
+    engine.dispose();
+    if (!mounted) return;
+    _syncWakeVoicePause();
+    setState(() {});
   }
 
   Future<void> _startHermesCall() async {
@@ -1401,38 +1563,31 @@ class _NgChatViewState extends State<NgChatView>
     }
     await _wake.pauseForVoice();
     if (!mounted) return;
+    _finishVoiceCallAssistant();
     final engine = HermesCallEngine(
       transport: HermesCallTransport(config),
       connectionId: chat.gateway.connection.id,
     );
-    engine.onError = (message) {
-      if (mounted) ngToast(context, message);
-    };
-    engine.onClosed = (reason) {
-      if (!mounted) return;
-      _syncWakeVoicePause();
-      if (reason != 'stopped' && reason != 'disposed') {
-        ngToast(context, 'Voice call ended: $reason');
+    engine
+      ..onFrame = _onHermesCallFrame
+      ..onError = (message) {
+        if (mounted) ngToast(context, message);
       }
-    };
+      ..onClosed = (reason) {
+        _finishVoiceCallAssistant();
+        if (!mounted) return;
+        _syncWakeVoicePause();
+        if (reason != 'stopped' && reason != 'disposed') {
+          ngToast(context, 'Voice call ended: $reason');
+        }
+        setState(() {});
+      };
     _hermesCall = engine;
     engine.addListener(_onHermesCallChanged);
     unawaited(engine.start());
     _syncWakeVoicePause();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => HermesCallScreen(engine: engine, autoStart: false),
-      ),
-    );
-    if (!mounted) return;
-    if (identical(_hermesCall, engine)) {
-      _hermesCall = null;
-      engine.removeListener(_onHermesCallChanged);
-      await engine.stop();
-      engine.dispose();
-    }
-    _syncWakeVoicePause();
     setState(() {});
+    await _openHermesCallScreen(engine);
   }
 
   void _toggleLiveMute() {
@@ -5388,7 +5543,19 @@ class _NgChatViewState extends State<NgChatView>
                         return Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (_liveEngine case final live?
+                            if (_hermesCall case final call?) ...[
+                              HermesCallInlineBar(
+                                engine: call,
+                                onOpen: () =>
+                                    unawaited(_openHermesCallScreen(call)),
+                                onEnd: () => unawaited(_finishHermesCall(call)),
+                              ),
+                              if (hasText)
+                                NgComposerSendButton(
+                                  label: ngL.ng_send,
+                                  onPressed: canSend ? _send : null,
+                                ),
+                            ] else if (_liveEngine case final live?
                                 when live.active) ...[
                               VoiceLiveInlineControls(
                                 engine: live,
@@ -5448,18 +5615,13 @@ class _NgChatViewState extends State<NgChatView>
                                         unawaited(_startVoiceConversation()),
                                   ),
                                 ),
-                              if (!isParkedAutomotive &&
-                                  _hermesCall == null &&
-                                  !chat.running &&
-                                  !_listening &&
-                                  !_voiceComposer.starting &&
-                                  !_voiceComposer.releasing)
+                              if (!isParkedAutomotive && _hermesCall == null)
                                 IconButton(
                                   key: const ValueKey('hermes-call-start'),
                                   tooltip: 'Hermes voice call',
                                   icon: Icon(
                                     Icons.call_outlined,
-                                    color: c.text2,
+                                    color: c.accent,
                                   ),
                                   onPressed: () =>
                                       unawaited(_startHermesCall()),

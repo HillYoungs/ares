@@ -37,6 +37,10 @@ import 'core/services/gateway_turn_application_controller.dart';
 import 'core/services/hands_free_preference.dart';
 import 'core/services/hands_free_route_observer.dart';
 import 'core/services/hermes_deeplink.dart';
+import 'core/services/hermes_call_config.dart';
+import 'core/services/hermes_call_engine.dart';
+import 'core/services/hermes_call_incoming.dart';
+import 'core/services/hermes_call_transport.dart';
 import 'core/services/hermes_sign_in.dart';
 import 'core/services/keep_awake.dart';
 import 'core/services/locale_preference.dart';
@@ -59,6 +63,8 @@ import 'core/theme/hermes_theme.dart';
 import 'core/utils/adaptive_layout.dart';
 import 'core/whats_new/whats_new_gate.dart';
 import 'core/widgets/desktop_shortcuts.dart';
+import 'core/widgets/hermes_call_screen.dart';
+import 'core/widgets/hermes_incoming_call_dialog.dart';
 import 'core/widgets/hermes_system_ui.dart';
 import 'core/widgets/keyboard_room.dart';
 import 'core/workspace/popout_bootstrap.dart';
@@ -441,6 +447,13 @@ class HermesAppState extends State<HermesApp> with WidgetsBindingObserver {
 
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
+  /// Native incoming-call listener (Android foreground service -> event
+  /// channel). It rings the in-app answer dialog and opens the call page.
+  final HermesCallIncoming _voiceCallIncoming = HermesCallIncoming();
+  StreamSubscription<HermesCallIncomingEvent>? _voiceCallIncomingSub;
+  HermesCallEngine? _incomingCallEngine;
+  bool _incomingDialogVisible = false;
+
   @override
   void initState() {
     super.initState();
@@ -507,6 +520,7 @@ class HermesAppState extends State<HermesApp> with WidgetsBindingObserver {
       if (!mounted) return;
       final initialGeneration = _notificationGeneration;
       _rootFrameReady = true;
+      unawaited(_initializeVoiceCallIncoming());
       unawaited(_loadBackgroundPolicy());
       unawaited(NotificationPrefsStore.load());
       unawaited(HandsFreePreferenceStore.load());
@@ -607,6 +621,153 @@ class HermesAppState extends State<HermesApp> with WidgetsBindingObserver {
   void _showNotificationNotice(String Function(AppLocalizations l10n) text) {
     _pendingNotificationNotice = text;
     _flushNotificationNotice();
+  }
+
+  Future<void> _initializeVoiceCallIncoming() async {
+    _voiceCallIncomingSub ??= _voiceCallIncoming.events.listen(
+      _onVoiceCallIncomingEvent,
+    );
+    final config = await const HermesCallConfigStore().load();
+    if (!mounted) return;
+    if (config.usable && config.baseUrl.trim().isNotEmpty) {
+      unawaited(
+        _voiceCallIncoming.startListening(
+          baseUrl: config.normalizedBaseUrl,
+          token: config.token,
+        ),
+      );
+    } else {
+      unawaited(_voiceCallIncoming.stopListening());
+    }
+    final initial = await _voiceCallIncoming.takeInitialIncoming();
+    if (!mounted || initial == null) return;
+    _showIncomingCallDialog(
+      initial['from']?.toString() ?? '',
+      initial['message']?.toString() ?? '',
+    );
+  }
+
+  void _onVoiceCallIncomingEvent(HermesCallIncomingEvent event) {
+    if (!mounted || !_rootFrameReady) return;
+    if (event.isDismissed) {
+      _dismissIncomingCallDialog();
+      return;
+    }
+    if (event.isIncoming) {
+      _showIncomingCallDialog(event.from, event.message);
+    }
+  }
+
+  void _dismissIncomingCallDialog() {
+    if (!_incomingDialogVisible) return;
+    final context = _navigatorKey.currentContext;
+    _incomingDialogVisible = false;
+    if (context != null && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _showIncomingCallDialog(String from, String message) {
+    if (!mounted || _incomingDialogVisible || _incomingCallEngine != null) {
+      return;
+    }
+    final context = _navigatorKey.currentContext;
+    if (context == null) return;
+    _incomingDialogVisible = true;
+    var handled = false;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => HermesIncomingCallDialog(
+          from: from,
+          message: message,
+          onAnswer: () {
+            if (handled) return;
+            handled = true;
+            _incomingDialogVisible = false;
+            Navigator.of(dialogContext).pop();
+            unawaited(_answerIncomingCall(from, message));
+          },
+          onDismiss: () {
+            if (handled) return;
+            handled = true;
+            _incomingDialogVisible = false;
+            Navigator.of(dialogContext).pop();
+            unawaited(_voiceCallIncoming.dismissIncoming());
+          },
+        ),
+      ).whenComplete(() {
+        _incomingDialogVisible = false;
+        if (!handled) {
+          unawaited(_voiceCallIncoming.dismissIncoming());
+        }
+      }),
+    );
+  }
+
+  Future<void> _answerIncomingCall(String from, String message) async {
+    if (_incomingCallEngine != null) return;
+    await _voiceCallIncoming.callStarted();
+    final config = await const HermesCallConfigStore().load();
+    if (!mounted) return;
+    if (!config.usable || config.baseUrl.trim().isEmpty) {
+      final context = _navigatorKey.currentContext;
+      if (context != null && context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Configure the Hermes Voice bridge in Settings → Voice first.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    final engine = HermesCallEngine(transport: HermesCallTransport(config));
+    _incomingCallEngine = engine;
+    engine
+      ..onError = (message) {
+        final context = _navigatorKey.currentContext;
+        if (mounted && context != null) {
+          ScaffoldMessenger.maybeOf(
+            context,
+          )?.showSnackBar(SnackBar(content: Text(message)));
+        }
+      }
+      ..onClosed = (reason) {
+        if (reason == 'stopped' || reason == 'disposed' || !mounted) return;
+        final context = _navigatorKey.currentContext;
+        if (context != null) {
+          ScaffoldMessenger.maybeOf(
+            context,
+          )?.showSnackBar(SnackBar(content: Text('Voice call ended: $reason')));
+        }
+      };
+    unawaited(engine.start());
+    final context = _navigatorKey.currentContext;
+    if (context == null || !context.mounted) {
+      if (identical(_incomingCallEngine, engine)) {
+        _incomingCallEngine = null;
+      }
+      await engine.stop();
+      engine.dispose();
+      return;
+    }
+    await Navigator.of(context).push<HermesCallScreenResult>(
+      MaterialPageRoute<HermesCallScreenResult>(
+        builder: (_) => HermesCallScreen(
+          engine: engine,
+          autoStart: false,
+          allowMinimize: false,
+        ),
+      ),
+    );
+    await engine.stop();
+    engine.dispose();
+    if (identical(_incomingCallEngine, engine)) {
+      _incomingCallEngine = null;
+    }
   }
 
   void _flushNotificationNotice() {
@@ -1249,6 +1410,13 @@ class HermesAppState extends State<HermesApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    final voiceCallSub = _voiceCallIncomingSub;
+    _voiceCallIncomingSub = null;
+    if (voiceCallSub != null) unawaited(voiceCallSub.cancel());
+    unawaited(_voiceCallIncoming.close());
+    final incomingCallEngine = _incomingCallEngine;
+    _incomingCallEngine = null;
+    incomingCallEngine?.dispose();
     final token = _keepAliveTurnActivityToken;
     _closingTurnOwner = true;
     _fleet.dispose();

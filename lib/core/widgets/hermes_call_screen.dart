@@ -2,7 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../nextgen/theme/nextgen_theme.dart';
 import '../services/hermes_call_engine.dart';
+
+/// What the route popped with: closing the screen ends the call; system back
+/// or the minimize button only hides it and keeps the call alive in the
+/// composer.
+enum HermesCallScreenResult { ended, minimized }
 
 /// Full-screen UI for a Hermes Voice call. The engine stays owned by the
 /// caller (the chat view) so wake-word/microphone arbitration follows the
@@ -12,10 +18,16 @@ class HermesCallScreen extends StatefulWidget {
     super.key,
     required this.engine,
     this.autoStart = true,
+    this.allowMinimize = true,
   });
 
   final HermesCallEngine engine;
   final bool autoStart;
+
+  /// Chat-originated calls can shrink into the composer strip; a call opened
+  /// from a remote ring has no composer behind it, so it stays full-screen
+  /// until the user ends it.
+  final bool allowMinimize;
 
   @override
   State<HermesCallScreen> createState() => _HermesCallScreenState();
@@ -41,7 +53,13 @@ class _HermesCallScreenState extends State<HermesCallScreen> {
     setState(() => _ending = true);
     await _engine.stop();
     if (mounted && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
+      Navigator.of(context).pop(HermesCallScreenResult.ended);
+    }
+  }
+
+  void _minimize() {
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop(HermesCallScreenResult.minimized);
     }
   }
 
@@ -62,188 +80,248 @@ class _HermesCallScreenState extends State<HermesCallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      backgroundColor: const Color(0xFF0B0F17),
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: _engine,
-          builder: (context, _) {
-            final state = _engine.state;
-            final error = _engine.errorMessage;
-            final assistant = _engine.assistantCaption.trim();
-            final user = _engine.userCaption.trim();
-            final ack = _engine.ackCaption.trim();
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(
+    final c = NgColors.of(context);
+    return PopScope(
+      canPop: widget.allowMinimize,
+      child: Scaffold(
+        backgroundColor: c.background,
+        body: SafeArea(
+          child: ListenableBuilder(
+            listenable: _engine,
+            builder: (context, _) {
+              final state = _engine.state;
+              final error = _engine.errorMessage;
+              final assistant = _engine.assistantCaption.trim();
+              final user = _engine.userCaption.trim();
+              final ack = _engine.ackCaption.trim();
+              final failed = state == HermesCallState.idle && error != null;
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        if (widget.allowMinimize)
+                          IconButton(
+                            key: const ValueKey('hermes-call-minimize'),
+                            tooltip: 'Minimize to chat',
+                            onPressed: _ending ? null : _minimize,
+                            icon: Icon(
+                              Icons.keyboard_arrow_down,
+                              color: c.text2,
+                            ),
+                          )
+                        else
+                          const SizedBox(width: 48),
+                        Expanded(
+                          child: Text(
+                            'HERMES VOICE',
+                            textAlign: TextAlign.center,
+                            style: NgType.eyebrow.copyWith(
+                              color: c.text3,
+                              letterSpacing: 2.2,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Close',
+                          onPressed: _ending ? null : _end,
+                          icon: Icon(Icons.close, color: c.text2),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: failed ? c.dangerSoft : c.surface2,
+                          borderRadius: BorderRadius.circular(99),
+                          border: Border.all(
+                            color: failed ? c.danger : c.stroke,
+                          ),
+                        ),
                         child: Text(
-                          'HERMES VOICE',
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                            letterSpacing: 2.4,
-                            fontWeight: FontWeight.w600,
+                          _statusLabel(state),
+                          key: const ValueKey('hermes-call-status'),
+                          style: NgType.label.copyWith(
+                            color: failed ? c.danger : c.text,
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: 'Close',
-                        onPressed: _ending ? null : _end,
-                        icon: const Icon(Icons.close, color: Colors.white70),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Center(
-                    child: Text(
-                      _statusLabel(state),
-                      key: const ValueKey('hermes-call-status'),
-                      style: TextStyle(
-                        color: state == HermesCallState.idle && error != null
-                            ? const Color(0xFFFF8A80)
-                            : Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-                  Center(
-                    child: Container(
-                      width: 184,
-                      height: 184,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: state == HermesCallState.speaking
-                              ? const [Color(0xFF4C6FFF), Color(0xFF9C6BFF)]
-                              : state == HermesCallState.connecting
-                              ? const [Color(0xFF2A3347), Color(0xFF1C2434)]
-                              : const [Color(0xFF1A4C7A), Color(0xFF15304D)],
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: scheme.primary.withValues(alpha: 0.25),
-                            blurRadius: 36,
-                            spreadRadius: 4,
+                    const SizedBox(height: 22),
+                    Center(
+                      child: Container(
+                        width: 176,
+                        height: 176,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: c.surface,
+                          border: Border.all(
+                            color: state == HermesCallState.idle
+                                ? c.stroke
+                                : c.accent,
+                            width: state == HermesCallState.idle ? 1 : 2,
                           ),
-                        ],
-                      ),
-                      child: Center(
-                        child: Icon(
-                          state == HermesCallState.connecting
-                              ? Icons.hourglass_top_rounded
-                              : state == HermesCallState.speaking
-                              ? Icons.graphic_eq_rounded
-                              : Icons.mic_none_rounded,
-                          size: 54,
-                          color: Colors.white,
+                        ),
+                        child: Center(
+                          child: Container(
+                            width: 128,
+                            height: 128,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: state == HermesCallState.speaking
+                                  ? c.accent
+                                  : state == HermesCallState.listening
+                                  ? c.accentSoft
+                                  : c.surface2,
+                            ),
+                            child: Icon(
+                              state == HermesCallState.connecting
+                                  ? Icons.hourglass_top_rounded
+                                  : state == HermesCallState.speaking
+                                  ? Icons.graphic_eq_rounded
+                                  : state == HermesCallState.listening
+                                  ? Icons.mic_none_rounded
+                                  : failed
+                                  ? Icons.error_outline
+                                  : Icons.call,
+                              color: state == HermesCallState.speaking
+                                  ? c.onAccent
+                                  : state == HermesCallState.listening
+                                  ? c.accent
+                                  : c.text3,
+                              size: 50,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (error != null && state == HermesCallState.idle)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: Text(
-                                error,
-                                key: const ValueKey('hermes-call-error'),
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Color(0xFFFF8A80),
-                                  fontSize: 13,
+                    const SizedBox(height: 22),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (error != null && state == HermesCallState.idle)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Text(
+                                  error,
+                                  key: const ValueKey('hermes-call-error'),
+                                  textAlign: TextAlign.center,
+                                  style: NgType.bodySmall.copyWith(
+                                    color: c.danger,
+                                  ),
                                 ),
                               ),
+                            if (ack.isNotEmpty)
+                              _CaptionBlock(
+                                label: 'Hermes',
+                                text: ack,
+                                muted: true,
+                              ),
+                            if (user.isNotEmpty)
+                              _CaptionBlock(label: 'You', text: user),
+                            if (assistant.isNotEmpty)
+                              _CaptionBlock(
+                                label: 'Hermes',
+                                text: assistant,
+                                key: const ValueKey(
+                                  'hermes-call-assistant-caption',
+                                ),
+                              ),
+                            if (user.isEmpty &&
+                                assistant.isEmpty &&
+                                ack.isEmpty &&
+                                error == null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  'Speak naturally — Hermes answers here and '
+                                  'pens the full reasoning and tool calls into '
+                                  'the chat behind this call.',
+                                  textAlign: TextAlign.center,
+                                  style: NgType.bodySmall.copyWith(
+                                    color: c.text3,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const ValueKey('hermes-call-mute'),
+                            onPressed: _engine.active
+                                ? () => _engine.setMuted(!_engine.muted)
+                                : null,
+                            icon: Icon(
+                              _engine.muted
+                                  ? Icons.mic_off_rounded
+                                  : Icons.mic_rounded,
                             ),
-                          if (ack.isNotEmpty)
-                            _CaptionBlock(
-                              label: 'Hermes',
-                              text: ack,
-                              muted: true,
-                            ),
-                          if (user.isNotEmpty)
-                            _CaptionBlock(label: 'You', text: user),
-                          if (assistant.isNotEmpty)
-                            _CaptionBlock(
-                              label: 'Hermes',
-                              text: assistant,
-                              key: const ValueKey(
-                                'hermes-call-assistant-caption',
+                            label: Text(_engine.muted ? 'Unmute' : 'Mute'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: _engine.muted
+                                  ? c.accent
+                                  : c.text,
+                              minimumSize: const Size(0, 52),
+                              side: BorderSide(
+                                color: _engine.muted ? c.accent : c.stroke,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
                               ),
                             ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const ValueKey('hermes-call-mute'),
-                          onPressed: _engine.active
-                              ? () => _engine.setMuted(!_engine.muted)
-                              : null,
-                          icon: Icon(
-                            _engine.muted
-                                ? Icons.mic_off_rounded
-                                : Icons.mic_rounded,
-                          ),
-                          label: Text(_engine.muted ? 'Unmute' : 'Mute'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            minimumSize: const Size(0, 56),
-                            side: const BorderSide(color: Colors.white24),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: FilledButton.icon(
-                          key: const ValueKey('hermes-call-end'),
-                          onPressed: _ending ? null : _end,
-                          icon: const Icon(Icons.call_end_rounded),
-                          label: const Text('End call'),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFFD94242),
-                            foregroundColor: Colors.white,
-                            minimumSize: const Size(0, 56),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton.icon(
+                            key: const ValueKey('hermes-call-end'),
+                            onPressed: _ending ? null : _end,
+                            icon: const Icon(Icons.call_end_rounded),
+                            label: const Text('End call'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: c.danger,
+                              foregroundColor: Colors.white,
+                              minimumSize: const Size(0, 52),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  if (state == HermesCallState.idle)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: TextButton(
-                        key: const ValueKey('hermes-call-retry'),
-                        onPressed: _ending
-                            ? null
-                            : () {
-                                unawaited(_engine.start());
-                              },
-                        child: const Text('Try again'),
-                      ),
+                      ],
                     ),
-                ],
-              ),
-            );
-          },
+                    if (state == HermesCallState.idle)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: TextButton(
+                          key: const ValueKey('hermes-call-retry'),
+                          onPressed: _ending
+                              ? null
+                              : () {
+                                  unawaited(_engine.start());
+                                },
+                          child: const Text('Try again'),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
         ),
       ),
     );
@@ -264,31 +342,127 @@ class _CaptionBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = NgColors.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white54,
-              fontSize: 11,
-              letterSpacing: 1.2,
-              fontWeight: FontWeight.w600,
-            ),
+            label.toUpperCase(),
+            style: NgType.eyebrow.copyWith(color: c.text3, letterSpacing: 1.1),
           ),
           const SizedBox(height: 4),
           Text(
             text,
-            style: TextStyle(
-              color: muted ? Colors.white54 : Colors.white,
-              fontSize: 17,
-              height: 1.35,
+            style: NgType.body.copyWith(
+              color: muted ? c.text2 : c.text,
+              fontWeight: muted ? FontWeight.w400 : FontWeight.w500,
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Compact strip shown in the chat composer while a call is running and the
+/// full-screen call page is minimized. Tapping the strip re-opens the call.
+class HermesCallInlineBar extends StatelessWidget {
+  const HermesCallInlineBar({
+    super.key,
+    required this.engine,
+    required this.onOpen,
+    required this.onEnd,
+  });
+
+  final HermesCallEngine engine;
+  final VoidCallback onOpen;
+  final VoidCallback onEnd;
+
+  String _label(HermesCallState state) {
+    switch (state) {
+      case HermesCallState.idle:
+        return engine.errorMessage == null ? 'Ready' : 'Call unavailable';
+      case HermesCallState.connecting:
+        return 'Connecting…';
+      case HermesCallState.listening:
+        return 'On call · listening';
+      case HermesCallState.thinking:
+        return 'On call · thinking';
+      case HermesCallState.speaking:
+        return 'On call · speaking';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = NgColors.of(context);
+    return ListenableBuilder(
+      listenable: engine,
+      builder: (context, _) {
+        final active = engine.state != HermesCallState.idle;
+        return Container(
+          key: const ValueKey('hermes-call-inline'),
+          margin: const EdgeInsets.only(right: 4),
+          constraints: const BoxConstraints(maxWidth: 188),
+          decoration: BoxDecoration(
+            color: c.accentSoft,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.accent),
+          ),
+          child: InkWell(
+            key: const ValueKey('hermes-call-inline-open'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: onOpen,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 10, right: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    active ? Icons.graphic_eq : Icons.call_end,
+                    size: 16,
+                    color: c.accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      _label(engine.state),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: NgType.caption.copyWith(
+                        color: c.accentText,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('hermes-call-inline-mute'),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: engine.muted ? 'Unmute' : 'Mute',
+                    onPressed: active
+                        ? () => engine.setMuted(!engine.muted)
+                        : null,
+                    icon: Icon(
+                      engine.muted ? Icons.mic_off : Icons.mic,
+                      size: 18,
+                      color: c.accentText,
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('hermes-call-inline-end'),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'End call',
+                    onPressed: onEnd,
+                    icon: Icon(Icons.call_end, size: 18, color: c.danger),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

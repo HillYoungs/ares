@@ -1307,6 +1307,40 @@ class NgChatController extends ChangeNotifier
 
   String title;
   final List<NgItem> items = [];
+  int _voiceCallItemSeq = 0;
+
+  /// Adds a human turn spoken during a Hermes realtime voice call to the
+  /// current transcript. The row is live-only (not persisted by the gateway);
+  /// the next user prompt keeps its place after it.
+  NgUserItem addVoiceCallUserItem(String text, {DateTime? time}) {
+    final item = NgUserItem(
+      'voice-call-user-${_voiceCallItemSeq++}',
+      text.trim(),
+      time: time ?? DateTime.now(),
+    );
+    items.add(item);
+    notifyListeners();
+    return item;
+  }
+
+  /// Opens an assistant row for a voice-call reply. Deltas, reasoning and tool
+  /// rows all attach to it, exactly as they do for a gateway turn.
+  NgAssistantItem addVoiceCallAssistantItem({DateTime? time}) {
+    final item = NgAssistantItem(
+      'voice-call-assistant-${_voiceCallItemSeq++}',
+      open: true,
+      time: time ?? DateTime.now(),
+    );
+    items.add(item);
+    notifyListeners();
+    return item;
+  }
+
+  /// Repaints after a voice-call row was mutated in place.
+  void notifyVoiceCallItemsChanged() {
+    notifyListeners();
+  }
+
   final List<NgQueued> queued = [];
   bool localQueuePaused = false;
 

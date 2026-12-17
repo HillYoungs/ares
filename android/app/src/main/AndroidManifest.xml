@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -119,6 +120,28 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps a user-started Hermes reply streaming while the app is backgrounded; the service runs only while that reply is still being produced and stops as soon as it finishes" />
         </service>
+        <!-- Incoming Hermes voice calls (com.hermesagent.hermes_android/voice_call):
+             holds an OkHttp WebSocket to the call bridge's /ws stream while the user
+             leaves call alerts enabled and rings with a full-screen call notification.
+             Started from Dart startListening or BOOT_COMPLETED; stopped by stopListening. -->
+        <service
+            android:name=".VoiceCallRingingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-enabled incoming Hermes voice-call listener connected to the call bridge so ringing alerts arrive while the app is backgrounded; the user can turn call alerts off at any time" />
+        </service>
+        <receiver
+            android:name=".VoiceCallBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".VoiceCallDismissReceiver"
+            android:exported="false" />
         <!-- Phone use: user-enabled services in the main app process, where the Flutter
              channel (PhoneUseHostApi) runs each policy-checked client.tool request from
              Hermes (on-device or remote). Only the system can bind them (BIND_* is system-only). -->

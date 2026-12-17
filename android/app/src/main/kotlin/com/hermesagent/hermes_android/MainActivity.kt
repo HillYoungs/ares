@@ -47,6 +47,9 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         runCatching { MobilePushBridge.captureTap(this, intent) }
         runCatching { ConnectorPush.captureTap(intent) }
+        // A recreated activity re-reads the same launch intent; the call was already
+        // handled on the fresh launch, so only capture from a new one.
+        if (savedInstanceState == null) runCatching { VoiceCallPlugin.captureIncoming(this, intent) }
         if (intent?.action == HermesAutoNotifications.OPEN) runCatching { HermesAutoNotifications.receive(this, intent) }
     }
 
@@ -129,6 +132,7 @@ class MainActivity : FlutterActivity() {
         BackgroundWorkPlatform.install(this, flutterEngine.dartExecutor.binaryMessenger)
         FreeModelsBackgroundPlatform.install(this, flutterEngine.dartExecutor.binaryMessenger)
         MobilePushPlugin.install(flutterEngine)
+        VoiceCallPlugin.install(this, flutterEngine)
         if (!BuildConfig.PARKED_AUTOMOTIVE) {
             AutoMessagingPlugin.install(flutterEngine)
             handsFreeVoice = HandsFreeVoicePlugin.install(flutterEngine)
@@ -328,6 +332,7 @@ class MainActivity : FlutterActivity() {
         WindowViewport.refresh(window.decorView)
         runCatching { MobilePushBridge.captureTap(this, intent) }
         runCatching { ConnectorPush.captureTap(intent) }
+        runCatching { VoiceCallPlugin.captureIncoming(this, intent) }
         if (intent?.action == HermesAutoNotifications.OPEN) runCatching { HermesAutoNotifications.receive(this, intent) }
         deepLinkFor(intent)?.let { link ->
             val channel = deepLinkChannel

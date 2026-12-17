@@ -147,6 +147,25 @@ void main() {
     expect(session.disposed, isTrue);
   });
 
+  test('onFrame mirrors every ws frame before state mapping', () async {
+    final frames = <Map<String, dynamic>>[];
+    engine.onFrame = frames.add;
+    await engine.start();
+    session.onEvent?.call({'type': 'reasoning_delta', 'text': '先查一下'});
+    session.onEvent?.call({
+      'type': 'tool_start',
+      'tool': 'terminal',
+      'label': 'ls -la',
+      'tool_call_id': 'tool-1',
+    });
+    expect(frames.map((frame) => frame['type']), [
+      'reasoning_delta',
+      'tool_start',
+    ]);
+    expect(frames.first['text'], '先查一下');
+    expect(frames.last['label'], 'ls -la');
+  });
+
   test('dispose while active stops the session', () async {
     await engine.start();
     engine.dispose();

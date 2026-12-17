@@ -160,7 +160,10 @@ class HermesCallEngine extends ChangeNotifier {
     }
   }
 
+  void Function(Map<String, dynamic> frame)? onFrame;
+
   void _handleFrame(Map<String, dynamic> frame) {
+    onFrame?.call(frame);
     final type = frame['type']?.toString();
     final text = frame['text']?.toString() ?? '';
     switch (type) {

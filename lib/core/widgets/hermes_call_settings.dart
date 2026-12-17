@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../nextgen/theme/nextgen_theme.dart';
 import '../services/hermes_call_config.dart';
+import '../services/hermes_call_incoming.dart';
 import '../services/hermes_call_transport.dart';
 
 /// Settings card for the Hermes Voice bridge endpoint. The bridge is optional;
@@ -58,15 +62,21 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
 
   Future<void> _save() async {
     if (_saving) return;
+    final saved = _current;
     setState(() => _saving = true);
     try {
-      await widget.store.save(_current);
+      await widget.store.save(saved);
       if (!mounted) return;
       setState(() {
         _saving = false;
         _message = 'Saved';
         _messageIsError = false;
       });
+      // The native incoming-call listener follows the saved endpoint; a
+      // disabled bridge stops ringing and drops its foreground notification.
+      // Keep it off the save path so a slow native channel never delays the
+      // settings confirmation.
+      unawaited(_syncIncomingListener(saved));
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -74,6 +84,22 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
         _message = 'Could not save: $error';
         _messageIsError = true;
       });
+    }
+  }
+
+  Future<void> _syncIncomingListener(HermesCallConfig config) async {
+    final incoming = HermesCallIncoming();
+    try {
+      if (config.usable && config.baseUrl.trim().isNotEmpty) {
+        await incoming.startListening(
+          baseUrl: config.normalizedBaseUrl,
+          token: config.token,
+        );
+      } else {
+        await incoming.stopListening();
+      }
+    } finally {
+      await incoming.close();
     }
   }
 
@@ -99,15 +125,22 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card(
-      margin: EdgeInsets.zero,
+    final c = NgColors.of(context);
+    return Material(
+      color: c.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: c.stroke),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
         child: _loading
-            ? const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Center(child: CircularProgressIndicator()),
+            ? Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                child: Center(
+                  child: CircularProgressIndicator(color: c.accent),
+                ),
               )
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -115,9 +148,17 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
                   SwitchListTile.adaptive(
                     key: const ValueKey('hermes-call-enabled'),
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Realtime voice call'),
-                    subtitle: const Text(
+                    activeTrackColor: c.accent,
+                    title: Text(
+                      'Realtime voice call',
+                      style: NgType.body.copyWith(
+                        color: c.text,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
                       'Use the Hermes Voice bridge for hands-free calls',
+                      style: NgType.caption.copyWith(color: c.text3),
                     ),
                     value: _enabled,
                     onChanged: (value) => setState(() => _enabled = value),
@@ -126,10 +167,26 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
                   TextField(
                     key: const ValueKey('hermes-call-url'),
                     controller: _baseUrl,
-                    decoration: const InputDecoration(
+                    style: NgType.bodySmall.copyWith(color: c.text),
+                    decoration: InputDecoration(
                       labelText: 'Voice bridge URL',
                       hintText: 'https://voice.example:9443',
-                      border: OutlineInputBorder(),
+                      labelStyle: NgType.bodySmall.copyWith(color: c.text2),
+                      hintStyle: NgType.bodySmall.copyWith(color: c.text3),
+                      filled: true,
+                      fillColor: c.input,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: c.stroke),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: c.stroke),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: c.accent),
+                      ),
                     ),
                     keyboardType: TextInputType.url,
                     autocorrect: false,
@@ -140,10 +197,8 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
                       child: Text(
                         _message!,
                         key: const ValueKey('hermes-call-settings-message'),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: _messageIsError
-                              ? theme.colorScheme.error
-                              : theme.colorScheme.primary,
+                        style: NgType.caption.copyWith(
+                          color: _messageIsError ? c.danger : c.success,
                         ),
                       ),
                     ),
@@ -153,6 +208,13 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
                       Expanded(
                         child: OutlinedButton(
                           key: const ValueKey('hermes-call-test'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: c.text,
+                            side: BorderSide(color: c.stroke),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
                           onPressed: _testing ? null : _test,
                           child: Text(
                             _testing ? 'Testing…' : 'Test connection',
@@ -163,6 +225,13 @@ class _HermesCallSettingsPanelState extends State<HermesCallSettingsPanel> {
                       Expanded(
                         child: FilledButton(
                           key: const ValueKey('hermes-call-save'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: c.accent,
+                            foregroundColor: c.onAccent,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
                           onPressed: _saving ? null : _save,
                           child: Text(_saving ? 'Saving…' : 'Save'),
                         ),
